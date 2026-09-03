@@ -1,6 +1,36 @@
 #!/usr/bin/env python3
+#!/usr/bin/env python3
+
 import logging
-logging.basicConfig(filename='/home/adam/currycaster.log', level=logging.DEBUG, format='%(asctime)s %(message)s')
+import os
+import sys
+import subprocess
+import struct
+import json
+import time
+import gi
+import mido
+import pulsectl
+from pathlib import Path
+
+# --- USER PATHS ---
+USER_CONFIG_DIR = os.path.join(
+    os.environ.get(
+        "XDG_CONFIG_HOME",
+        os.path.join(os.path.expanduser("~"), ".config")
+    ),
+    "currycaster"
+)
+os.makedirs(USER_CONFIG_DIR, exist_ok=True)
+
+LOG_FILE = os.path.join(USER_CONFIG_DIR, "currycaster.log")
+
+logging.basicConfig(
+    filename=LOG_FILE,
+    level=logging.DEBUG,
+    format="%(asctime)s %(message)s"
+)
+
 print("DEBUG: Starting Broadcast System (v41.7 - IPC Thread Safety Fix)...")
 logging.info("Starting currycaster")
 import sys, subprocess, struct, json, os, time, gi, mido, pulsectl
@@ -18,8 +48,6 @@ gi.require_version('GstPbutils', '1.0')
 from gi.repository import Gst, GObject, GstPbutils
 
 # --- CONFIGURATION PATHS ---
-USER_CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "currycaster")
-os.makedirs(USER_CONFIG_DIR, exist_ok=True)
 MIDI_CONFIG_FILE = os.path.join(USER_CONFIG_DIR, "midi_config.json")
 AUDIO_CONFIG_FILE = os.path.join(USER_CONFIG_DIR, "audio_config.json")
 LIBRARY_INDEX_FILE = os.path.join(USER_CONFIG_DIR, "library_index.json")
@@ -512,7 +540,10 @@ class JunkFileFilter(QSortFilterProxyModel):
         idx = self.sourceModel().index(r, 0, p); fn = self.sourceModel().fileName(idx)
         return not any(fn.startswith(x) for x in ['.', 'found.']) and fn not in ["$RECYCLE.BIN", "Recovery"]
 
-DEFAULT_MEDIA_ROOT = "/run/media/adam/NO AGENDA"
+DEFAULT_MEDIA_ROOT = os.path.join(os.path.expanduser("~"), "Music")
+
+if not os.path.isdir(DEFAULT_MEDIA_ROOT):
+    DEFAULT_MEDIA_ROOT = os.path.expanduser("~")
 
 class FileExplorerWindow(QWidget):
     file_selected = pyqtSignal(str)
