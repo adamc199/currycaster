@@ -612,7 +612,20 @@ class FileExplorerWindow(QWidget):
             except: pass
         self.apply_font()
     def save_font_config(self):
-        with open(EXPLORER_CONFIG_FILE, 'w') as f: json.dump({"family": self.font_family, "size": self.font_size}, f)
+        try:
+            with open(EXPLORER_CONFIG_FILE, 'r') as f:
+                d = json.load(f)
+        except:
+            d = {}
+
+        d["family"] = self.font_family
+        d["size"] = self.font_size
+
+        try:
+            with open(EXPLORER_CONFIG_FILE, 'w') as f:
+                json.dump(d, f, indent=4)
+        except:
+            pass
     def choose_font(self):
         f, ok = QFontDialog.getFont(QFont(self.font_family, self.font_size), self, "Select Library Font")
         if ok: self.font_family, self.font_size = f.family(), f.pointSize(); self.apply_font(); self.save_font_config()
