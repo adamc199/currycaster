@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QP
                              QLineEdit, QListWidget, QListWidgetItem, QProgressBar,
                              QTabWidget, QGridLayout, QInputDialog, QColorDialog, QMainWindow,
                              QFontDialog)
-from PyQt6.QtCore import (QTimer, Qt, pyqtSignal, QDir, QThread, QObject, QSortFilterProxyModel, QMimeData, QUrl, QTime)
+from PyQt6.QtCore import (QTimer, Qt, pyqtSignal, QDir, QThread, QObject, QSortFilterProxyModel, QMimeData, QUrl, QTime, QProcess)
 from PyQt6.QtGui import (QPainter, QColor, QPen, QAction, QFileSystemModel, QShortcut, QKeySequence, QDrag, QFont)
 
 gi.require_version('Gst', '1.0')
@@ -735,10 +735,98 @@ class IpcServer(QObject):
         if self.server_socket:
             self.server_socket.close()
 
+# --- 11. LIVE TRANSCRIPT (optional, off by default) ---
+# live_transcript.py runs as its own low-priority process. Nothing here touches the audio
+# path: if the transcriber crashes, can't find its model or falls behind, only the status
+# label in the Cart Wall menu bar changes.
+try:
+    import live_transcript
+except Exception as e:
+    live_transcript = None
+    logging.warning(f"Live transcript unavailable: {e}")
+
+class LiveTranscriptController(QObject):
+    def __init__(self, ar):
+        super().__init__(); self.ar, self.proc, self.state, self.detail = ar, None, "off", ""
+        self.start_ts, self.cues, self.latency, self.path = None, 0, None, ""
+        self.cfg = live_transcript.load_config() if live_transcript else {}
+    def enabled(self): return bool(live_transcript and self.cfg.get("enabled"))
+    def attach(self, win):
+        menu = win.menuBar().addMenu("Transcript")
+        self.act = menu.addAction("Start Live Transcript", self.toggle)
+        self.src_menu = menu.addMenu("Capture Source"); self.src_menu.aboutToShow.connect(self.fill_sources)
+        self.lbl = QLabel(); win.menuBar().setCornerWidget(self.lbl, Qt.Corner.TopRightCorner)
+        self.tmr = QTimer(self); self.tmr.timeout.connect(self.refresh); self.tmr.start(1000); self.refresh()
+    def fill_sources(self):
+        self.src_menu.clear(); cur = live_transcript.load_config().get("source", "")
+        try: sources = [(s.name, s.description) for s in self.ar.pulse.source_list()]
+        except Exception as e: self.src_menu.addAction(f"Unavailable: {e}").setEnabled(False); return
+        for name, desc in [("", "System Default")] + sources:
+            a = self.src_menu.addAction(desc, lambda n=name: self.set_source(n)); a.setCheckable(True); a.setChecked(name == cur); a.setToolTip(name)
+    def set_source(self, name):
+        live_transcript.save_config({"source": name}); self.cfg["source"] = name
+        if self.proc: self.detail = "New source applies on next start"
+    def toggle(self): self.stop() if self.proc else self.start()
+    def start(self):
+        if self.proc: return
+        self.cfg = live_transcript.load_config()
+        self.proc = QProcess(self); self.proc.setProgram(self.cfg.get("python") or sys.executable)
+        self.proc.setArguments([os.path.abspath(live_transcript.__file__), "--parent-pid", str(os.getpid())])
+        self.proc.readyReadStandardOutput.connect(self.on_stdout); self.proc.readyReadStandardError.connect(self.on_stderr)
+        self.proc.finished.connect(self.on_finished); self.proc.errorOccurred.connect(self.on_error)
+        self.state, self.detail, self.cues, self.latency, self.start_ts = "starting", "", 0, None, None
+        self.proc.start(); self.act.setText("Stop Live Transcript"); self.refresh()
+        logging.info("Live transcript: starting")
+    def stop(self):
+        if not self.proc: return
+        self.state = "stopping"; self.proc.terminate(); p = self.proc
+        QTimer.singleShot(20000, lambda: p.state() != QProcess.ProcessState.NotRunning and p.kill())
+        self.refresh()
+    def shutdown(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            self.proc.terminate()
+            if not self.proc.waitForFinished(15000): self.proc.kill()
+    def on_stdout(self):
+        while self.proc and self.proc.canReadLine():
+            try: ev = json.loads(bytes(self.proc.readLine()).decode())
+            except Exception: continue
+            e = ev.get("event")
+            if e == "started": self.start_ts, self.path = ev.get("start_ts"), ev.get("path", "")
+            elif e == "loading" and self.state == "starting": self.state = "loading"
+            elif e == "ready" and self.state != "stopping": self.state = "live"
+            elif e == "cue": self.cues += 1; self.latency = ev.get("latency")
+            elif e in ("warning", "error"): self.detail = ev.get("message", "")
+            if e == "error": self.state = "error"
+        self.refresh()
+    def on_stderr(self):
+        for line in bytes(self.proc.readAllStandardError()).decode(errors="replace").splitlines():
+            logging.info(f"transcript: {line}")
+    def on_finished(self, code, status):
+        if self.state != "error" and (code != 0 or status != QProcess.ExitStatus.NormalExit) and self.state != "stopping":
+            self.state, self.detail = "error", self.detail or f"Transcriber exited ({code})"
+        elif self.state != "error": self.state = "off"
+        logging.info(f"Live transcript: finished ({code}) {self.detail}")
+        self.proc = None; self.act.setText("Start Live Transcript"); self.refresh()
+    def on_error(self, err):
+        if err == QProcess.ProcessError.FailedToStart:
+            self.state, self.detail = "error", f"Could not start {self.proc.program()}"
+            self.proc = None; self.act.setText("Start Live Transcript"); self.refresh()
+    def refresh(self):
+        el = int(time.time() - self.start_ts) if self.start_ts else 0
+        text, color = {"off": ("TRANSCRIPT OFF", "#666"), "starting": ("TRANSCRIPT STARTING…", "#ffa500"),
+                       "loading": ("TRANSCRIPT LOADING MODEL…", "#ffa500"), "stopping": ("TRANSCRIPT STOPPING…", "#ffa500"),
+                       "live": (f"● TRANSCRIPT {el//3600:02}:{el%3600//60:02}:{el%60:02}", "#ff5555"),
+                       "error": ("TRANSCRIPT ERROR", "#ffd700")}[self.state]
+        self.lbl.setText(text); self.lbl.setStyleSheet(f"color:{color}; font-weight:bold; font-family:monospace; padding:0 8px;")
+        tip = [self.path, f"{self.cues} cues" + (f", last cue {self.latency:.1f}s after speech" if self.latency is not None else "") if self.proc else "", self.detail]
+        self.lbl.setToolTip("\n".join(t for t in tip if t))
+
 if __name__ == "__main__":
     app = QApplication(sys.argv); app.setDesktopFileName("currycaster")
     ar = AudioRouter(); m = MainWindow(ar); m.show(); c = CartWallWindow(ar); c.show(); l = FileExplorerWindow(); l.show()
     l.file_selected.connect(m.load_auto)
     ipc_server = IpcServer(m.load_auto)
     ipc_server.start()
+    transcript = LiveTranscriptController(ar)
+    if transcript.enabled(): transcript.attach(c); app.aboutToQuit.connect(transcript.shutdown)
     sys.exit(app.exec())
