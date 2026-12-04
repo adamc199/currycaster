@@ -122,7 +122,7 @@ It needs no new namespace tag. A `<podcast:liveItem>` may contain anything an `<
 
 ### How it works
 
-`live_transcript.py` runs as a separate process at the lowest CPU priority (`nice 19`). It never touches Currycaster's players, carts or routing; it only reads audio from a capture source. If it crashes or can't load its model, the status label turns yellow. If it falls more than a minute behind, it skips ahead to live and notes the gap in the file. Playout carries on either way. It stops when you stop it, when Currycaster exits, or after `max_hours`.
+`live_transcript.py` runs as a separate process at the lowest CPU priority (`nice 19`). It never touches Currycaster's players, carts or routing; it only reads audio from a capture source. If it crashes or can't load its model, the indicator in the Cart Wall turns yellow. If it falls more than a minute behind, it skips ahead to live and notes the gap in the file. Playout carries on either way. It stops when you stop it, when Currycaster exits, or after `max_hours`.
 
 1. **Capture**: records the source you choose (16 kHz mono) with `parec`, falling back to `pw-record` or ffmpeg.
 2. **Detect speech**: Silero VAD finds pauses in the audio. A chunk is sent at a pause once it holds at least 4 seconds of speech, or after 10 seconds of continuous talk. At a forced cut, the last 1.5 seconds are transcribed again with the next chunk, so words aren't cut in half. Music and silence are never sent to the model, so it can't invent text over them.
@@ -169,14 +169,24 @@ It needs no new namespace tag. A `<podcast:liveItem>` may contain anything an `<
    ~/.venvs/currycaster-asr/bin/python live_transcript.py --check
    ```
 
-5. **Restart Currycaster.** The Cart Wall gets a **Transcript** menu, with a status label at the right of its menu bar.
+5. **Restart Currycaster.** A small **● Transcript** indicator appears at the right of the Cart Wall's menu bar. Click it for the transcript controls.
 
 ### During the show
 
-- **Transcript → Start Live Transcript** when the stream starts. Cue times count from this moment, and the file records it as wall-clock time.
-- The label shows `● TRANSCRIPT 00:12:34` while it runs. Hover over it to see the file path, the cue count and how far the last cue ran behind the speech.
-- **Transcript → Stop Live Transcript** when the show ends. It transcribes the last words, notes the stop time in the file and runs the upload once more.
-- **Transcript → Capture Source** switches sources. The change applies the next time you start.
+- Click **● Transcript → Start Live Transcript** when the stream starts. Cue times count from this moment, and the file records it as wall-clock time.
+- The dot shows how it's doing. It stays low-key while things are fine and only changes color when something needs a look:
+
+  | Indicator | Meaning |
+  |-----------|---------|
+  | Gray dot | Off |
+  | Amber dot, after Start or Stop | Loading the speech model, or finishing the last words |
+  | Green dot | Running |
+  | Amber dot, while running | No speech transcribed for 2 minutes. During a long music bed that's expected; otherwise check the capture source |
+  | Yellow **Transcript error** | Stopped with a problem. Playout is unaffected |
+
+  Hover over it for the running time, the file path, the cue count, how far the last cue ran behind the speech, and the reason for any error.
+- Click **● Transcript → Stop Live Transcript** when the show ends. It transcribes the last words, notes the stop time in the file and runs the upload once more.
+- **● Transcript → Capture Source** switches sources. The change applies the next time you start.
 - If Currycaster crashes, the transcriber finishes its file and exits too, so off-air talk never ends up in a public file. If you start again within `resume_minutes`, it appends to the same file and keeps the original timeline. After that, the old file is renamed aside and a new one is started.
 
 ### Publishing
@@ -252,7 +262,7 @@ All keys in `transcript_config.json` are optional except `enabled`.
 
 | Key | Default | What it does |
 |-----|---------|--------------|
-| `enabled` | `false` | Shows the Transcript menu in Currycaster |
+| `enabled` | `false` | Shows the transcript indicator and its controls in the Cart Wall |
 | `source` | `""` | PulseAudio/PipeWire source name; `""` uses the default source |
 | `channel_map` | `""` | Channels to capture from a multichannel source, such as `"aux0,aux1"` |
 | `output_path` | `~/currycaster-transcripts/live-%Y-%m-%d.vtt` | Where to write the file; `strftime` codes are filled in at start |
