@@ -746,6 +746,10 @@ except Exception as e:
     logging.warning(f"Live transcript unavailable: {e}")
 
 class LiveTranscriptController(QObject):
+    STATES = {"off": ("TRANSCRIPT OFF", "#666"), "starting": ("TRANSCRIPT STARTING…", "#ffa500"),
+              "loading": ("TRANSCRIPT LOADING…", "#ffa500"), "stopping": ("TRANSCRIPT STOPPING…", "#ffa500"),
+              "live": ("● TRANSCRIPT {}", "#ff5555"), "error": ("TRANSCRIPT ERROR", "#ffd700")}
+    STYLE = "color:{}; font-weight:bold; font-family:monospace; padding:0 8px;"
     def __init__(self, ar):
         super().__init__(); self.ar, self.proc, self.state, self.detail = ar, None, "off", ""
         self.start_ts, self.cues, self.latency, self.path = None, 0, None, ""
@@ -755,7 +759,12 @@ class LiveTranscriptController(QObject):
         menu = win.menuBar().addMenu("Transcript")
         self.act = menu.addAction("Start Live Transcript", self.toggle)
         self.src_menu = menu.addMenu("Capture Source"); self.src_menu.aboutToShow.connect(self.fill_sources)
-        self.lbl = QLabel(); win.menuBar().setCornerWidget(self.lbl, Qt.Corner.TopRightCorner)
+        # Fixed width for the widest state: the menu bar sizes its corner widget only once.
+        self.lbl = QLabel(); self.lbl.setStyleSheet(self.STYLE.format("#666")); self.lbl.ensurePolished()
+        self.lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl.setFixedWidth(max(self.lbl.fontMetrics().horizontalAdvance(t.format("00:00:00")) for t, _ in self.STATES.values()) + 20)
+        self.lbl.setFixedHeight(win.menuBar().sizeHint().height())     # so the text centres on the menu titles
+        win.menuBar().setCornerWidget(self.lbl, Qt.Corner.TopRightCorner); self.lbl.show()  # the window is already visible
         self.tmr = QTimer(self); self.tmr.timeout.connect(self.refresh); self.tmr.start(1000); self.refresh()
     def fill_sources(self):
         self.src_menu.clear(); cur = live_transcript.load_config().get("source", "")
@@ -774,7 +783,7 @@ class LiveTranscriptController(QObject):
         self.proc.setArguments([os.path.abspath(live_transcript.__file__), "--parent-pid", str(os.getpid())])
         self.proc.readyReadStandardOutput.connect(self.on_stdout); self.proc.readyReadStandardError.connect(self.on_stderr)
         self.proc.finished.connect(self.on_finished); self.proc.errorOccurred.connect(self.on_error)
-        self.state, self.detail, self.cues, self.latency, self.start_ts = "starting", "", 0, None, None
+        self.state, self.detail, self.cues, self.latency, self.start_ts, self.path = "starting", "", 0, None, None, ""
         self.proc.start(); self.act.setText("Stop Live Transcript"); self.refresh()
         logging.info("Live transcript: starting")
     def stop(self):
@@ -813,11 +822,8 @@ class LiveTranscriptController(QObject):
             self.proc = None; self.act.setText("Start Live Transcript"); self.refresh()
     def refresh(self):
         el = int(time.time() - self.start_ts) if self.start_ts else 0
-        text, color = {"off": ("TRANSCRIPT OFF", "#666"), "starting": ("TRANSCRIPT STARTING…", "#ffa500"),
-                       "loading": ("TRANSCRIPT LOADING MODEL…", "#ffa500"), "stopping": ("TRANSCRIPT STOPPING…", "#ffa500"),
-                       "live": (f"● TRANSCRIPT {el//3600:02}:{el%3600//60:02}:{el%60:02}", "#ff5555"),
-                       "error": ("TRANSCRIPT ERROR", "#ffd700")}[self.state]
-        self.lbl.setText(text); self.lbl.setStyleSheet(f"color:{color}; font-weight:bold; font-family:monospace; padding:0 8px;")
+        text, color = self.STATES[self.state]
+        self.lbl.setText(text.format(f"{el//3600:02}:{el%3600//60:02}:{el%60:02}")); self.lbl.setStyleSheet(self.STYLE.format(color))
         tip = [self.path, f"{self.cues} cues" + (f", last cue {self.latency:.1f}s after speech" if self.latency is not None else "") if self.proc else "", self.detail]
         self.lbl.setToolTip("\n".join(t for t in tip if t))
 
